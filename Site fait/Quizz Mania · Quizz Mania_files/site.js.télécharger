@@ -1,0 +1,412 @@
+const quizzes = {
+    cinema: { title: "Cinéma", questions: [] },
+    popCulture: { title: "Pop culture", questions: [] },
+    videoGames: { title: "Jeux vidéo", questions: [] }
+};
+
+const gameSection = document.querySelector("#jeu");
+const gameCategory = document.querySelector("#game-category");
+const questionCount = document.querySelector("#question-count");
+const scoreLabel = document.querySelector("#score-label");
+const progressBar = document.querySelector("#progress-bar");
+const questionText = document.querySelector("#question-text");
+const answerList = document.querySelector("#answer-list");
+const answerFeedback = document.querySelector("#answer-feedback");
+const nextButton = document.querySelector("#next-question");
+const resultPanel = document.querySelector("#result-panel");
+const notificationToggle = document.querySelector("#notification-toggle");
+const streakDisplay = document.querySelector("#streak-display");
+const streakCount = document.querySelector("#streak-count");
+const streakMessage = document.querySelector("#streak-message");
+const streakTooltip = document.querySelector("#streak-tooltip");
+const historySaveStatus = document.querySelector("#history-save-status");
+let activeQuiz;
+let activeCategory;
+let questionIndex = 0;
+let score = 0;
+
+const dailyAnsweredQuestionsKey = "quizz-mania-daily-answered-questions";
+const streakKey = "quizz-mania-question-streak";
+const managedQuestionData = document.querySelector("#managed-quiz-questions");
+const historyToken = document.querySelector("#history-antiforgery-form input[name='__RequestVerificationToken']")?.value;
+const historyUrl = managedQuestionData?.dataset.historyUrl;
+if (managedQuestionData) {
+    const managedQuestions = JSON.parse(managedQuestionData.dataset.questions);
+    for (const [category, questions] of Object.entries(managedQuestions)) {
+        if (quizzes[category]) quizzes[category].questions.push(...questions);
+    }
+
+    document.querySelectorAll("[data-category]").forEach((button) => {
+        const quiz = quizzes[button.dataset.category];
+        const count = button.querySelector(".theme-question-count");
+        if (quiz && count) count.textContent = `${quiz.questions.length} Q.`;
+    });
+}
+
+const dailyQuestionGoal = 3;
+
+function getLocalDateKey(referenceDate = new Date()) {
+    const today = new Date(referenceDate);
+    if (today.getHours() < 1) today.setDate(today.getDate() - 1);
+    const month = String(today.getMonth() + 1).padStart(2, "0");
+    const day = String(today.getDate()).padStart(2, "0");
+    return `${today.getFullYear()}-${month}-${day}`;
+}
+
+function getDailyAnsweredQuestionCount() {
+    const savedDate = localStorage.getItem(`${dailyAnsweredQuestionsKey}-date`);
+    if (savedDate !== getLocalDateKey()) return 0;
+
+    const savedCount = Number(localStorage.getItem(`${dailyAnsweredQuestionsKey}-count`));
+    return Number.isInteger(savedCount) && savedCount >= 0 ? savedCount : 0;
+}
+
+function recordAnsweredQuestion() {
+    const count = getDailyAnsweredQuestionCount() + 1;
+    const dailyDate = getLocalDateKey();
+    localStorage.setItem(`${dailyAnsweredQuestionsKey}-date`, dailyDate);
+    localStorage.setItem(`${dailyAnsweredQuestionsKey}-count`, String(count));
+    updateStreak(dailyDate);
+    return count;
+}
+
+function getStreak() {
+    try {
+        const streak = JSON.parse(localStorage.getItem(streakKey) || "null");
+        if (!streak || typeof streak.startedAt !== "number" || typeof streak.lastAnsweredAt !== "number" ||
+            typeof streak.lastDailyDate !== "string" || !Number.isInteger(streak.days) || streak.days < 1) {
+            return null;
+        }
+        return streak;
+    } catch {
+        return null;
+    }
+}
+
+function getPreviousDailyDate(dailyDate) {
+    const previousDate = new Date(`${dailyDate}T12:00:00`);
+    previousDate.setDate(previousDate.getDate() - 1);
+    return getLocalDateKey(previousDate);
+}
+
+function updateStreak(dailyDate) {
+    const now = Date.now();
+    const currentStreak = getStreak();
+    const isSameDay = currentStreak?.lastDailyDate === dailyDate;
+    const isConsecutiveDay = currentStreak?.lastDailyDate === getPreviousDailyDate(dailyDate);
+    const streak = isSameDay
+        ? { ...currentStreak, lastAnsweredAt: now }
+        : isConsecutiveDay
+            ? { ...currentStreak, days: currentStreak.days + 1, lastDailyDate: dailyDate, lastAnsweredAt: now }
+            : { startedAt: now, lastDailyDate: dailyDate, lastAnsweredAt: now, days: 1 };
+
+    localStorage.setItem(streakKey, JSON.stringify(streak));
+    renderStreak();
+}
+
+function renderStreak() {
+    if (!streakDisplay || !streakCount || !streakTooltip) return;
+
+    const streak = getStreak();
+    if (!streak) {
+        streakDisplay.classList.add("is-extinguished");
+        return;
+    }
+
+    const elapsed = Date.now() - streak.lastAnsweredAt;
+    if (elapsed >= 48 * 60 * 60 * 1000) {
+        streakDisplay.classList.add("is-extinguished");
+        streakDisplay.dataset.tooltip = "Ta flamme s’est éteinte. Réponds à une question quotidienne pour la rallumer.";
+        return;
+    }
+
+    streakDisplay.classList.remove("is-extinguished");
+    streakDisplay.classList.toggle("is-faded", elapsed >= 24 * 60 * 60 * 1000);
+    streakCount.textContent = String(streak.days);
+    streakDisplay.classList.remove("flame-azure", "flame-amethyst", "flame-stellar", "flame-prismatic");
+    const flameStyle = streak.days >= 1000
+        ? "flame-prismatic"
+        : streak.days >= 500
+            ? "flame-stellar"
+            : streak.days >= 200
+                ? "flame-amethyst"
+                : streak.days >= 100
+                    ? "flame-azure"
+                    : "flame-ardente";
+    streakDisplay.classList.add(flameStyle);
+    const flamePaths = {
+        outer: "M12.2 1.6c1.2 3.2-.2 5.2 2.1 7.1.4-1.5 1.3-2.5 2.2-3.2.2 2.2 2.1 3.3 2.1 6.5 0 1.1-.3 2.1-.8 2.9.9-.5 1.5-1.1 2-1.8.2 4.8-2.6 8.3-7.5 8.3-4.9 0-7.8-3.2-7.8-7.5 0-2.8 1.5-4.8 3.7-6.9-.1 1.8.3 2.8 1.2 3.6.1-2.9 1.4-5.9 2.8-9Z",
+        inner: "M12.1 9.2c.4 2.1 2.4 3.1 2.4 5.4 0 2.2-1.2 3.8-3 3.8-1.9 0-3.1-1.4-3.1-3.4 0-1.4.7-2.5 1.9-3.7-.1 1.2.3 1.8.9 2.2.1-1.4.4-2.9.9-4.3Z"
+    };
+    const milestones = [
+        { days: 50, name: "Ardente", className: "flame-ardente" },
+        { days: 100, name: "Azur", className: "flame-azure" },
+        { days: 200, name: "Améthyste", className: "flame-amethyst" },
+        { days: 500, name: "Stellaire", className: "flame-stellar" },
+        { days: 1000, name: "Prismatique", className: "flame-prismatic" }
+    ];
+    const milestoneMarkup = milestones.map((milestone) => `
+        <span class="streak-tooltip-milestone ${streak.days >= milestone.days ? "is-current" : ""} ${milestone.className}">
+            <svg class="flame-logo" aria-hidden="true" viewBox="0 0 24 24"><defs><linearGradient id="tooltip-prismatic-gradient-${milestone.days}" x1="0" y1="1" x2="1" y2="0"><stop stop-color="#ff6b00" /><stop offset=".25" stop-color="#ffe600" /><stop offset=".5" stop-color="#00e5ff" /><stop offset=".75" stop-color="#9c27b0" /><stop offset="1" stop-color="#fff" /></linearGradient></defs><path class="flame-outer" d="${flamePaths.outer}"></path><path class="flame-inner" d="${flamePaths.inner}"></path></svg>
+            <small>${milestone.days} j.</small>
+        </span>`).join("");
+    streakTooltip.innerHTML = `
+        <strong class="streak-tooltip-title">Ta progression de flamme</strong>
+        <span class="streak-tooltip-grid">${milestoneMarkup}</span>
+        <span class="streak-tooltip-status"></span>`;
+    const tooltipStatus = streakTooltip.querySelector(".streak-tooltip-status");
+    if (elapsed >= 24 * 60 * 60 * 1000) {
+        streakMessage.textContent = "";
+        tooltipStatus.textContent = "Attention, ta flamme va bientôt s’éteindre. Réponds à tes question quotidienne pour la garder allumée.";
+    } else {
+        streakMessage.textContent = "Continue comme ça !";
+        tooltipStatus.textContent = "Flamme allumée, continue comme ça !";
+    }
+}
+
+function updateNotificationToggle() {
+    if (!notificationToggle) return;
+
+    const enabled = localStorage.getItem("quizz-mania-notifications-enabled") === "true";
+    notificationToggle.setAttribute("aria-pressed", String(enabled));
+    notificationToggle.setAttribute("aria-label", enabled ? "Désactiver les notifications" : "Activer les notifications");
+    notificationToggle.title = enabled ? "Désactiver les notifications" : "Activer les notifications";
+}
+
+function sendDailyReminderIfNeeded() {
+    if (!notificationToggle || !("Notification" in window)) return;
+    if (Notification.permission !== "granted" || localStorage.getItem("quizz-mania-notifications-enabled") !== "true") return;
+
+    const now = new Date();
+    if (now.getHours() < 20) return;
+
+    const dailyDate = getLocalDateKey();
+    if (getDailyAnsweredQuestionCount() >= dailyQuestionGoal || localStorage.getItem(`${dailyAnsweredQuestionsKey}-reminder-date`) === dailyDate) return;
+
+    new Notification("Quizz Mania", {
+        body: `Il te reste des questions à répondre aujourd’hui. Relève le défi des ${dailyQuestionGoal} questions !`,
+        tag: "quizz-mania-daily-reminder"
+    });
+    localStorage.setItem(`${dailyAnsweredQuestionsKey}-reminder-date`, dailyDate);
+}
+
+async function setupNotifications() {
+    if (!notificationToggle) return;
+
+    updateNotificationToggle();
+    notificationToggle.addEventListener("click", async () => {
+        const enabled = localStorage.getItem("quizz-mania-notifications-enabled") === "true";
+        if (enabled) {
+            localStorage.setItem("quizz-mania-notifications-enabled", "false");
+            updateNotificationToggle();
+            return;
+        }
+
+        if (!("Notification" in window)) {
+            notificationToggle.title = "Les notifications ne sont pas prises en charge par ce navigateur";
+            return;
+        }
+
+        const permission = await Notification.requestPermission();
+        if (permission === "granted") {
+            localStorage.setItem("quizz-mania-notifications-enabled", "true");
+            updateNotificationToggle();
+            sendDailyReminderIfNeeded();
+        }
+    });
+
+    sendDailyReminderIfNeeded();
+    window.setInterval(sendDailyReminderIfNeeded, 60 * 1000);
+}
+
+renderStreak();
+window.setInterval(renderStreak, 60 * 1000);
+
+function shuffle(items) {
+    const shuffledItems = [...items];
+
+    for (let index = shuffledItems.length - 1; index > 0; index -= 1) {
+        const randomIndex = Math.floor(Math.random() * (index + 1));
+        [shuffledItems[index], shuffledItems[randomIndex]] = [shuffledItems[randomIndex], shuffledItems[index]];
+    }
+
+    return shuffledItems;
+}
+
+function startQuiz(category) {
+    const quiz = quizzes[category];
+    if (!quiz) return;
+
+    if (historySaveStatus) {
+        historySaveStatus.hidden = true;
+        historySaveStatus.textContent = "";
+    }
+    activeCategory = category;
+    activeQuiz = { ...quiz, questions: shuffle(quiz.questions) };
+    questionIndex = 0;
+    score = 0;
+    gameCategory.textContent = activeQuiz.title.toUpperCase();
+    document.querySelector("#game-title").textContent = "À toi de jouer !";
+    gameSection.hidden = false;
+    renderQuestion();
+    gameSection.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function renderQuestion() {
+    const question = activeQuiz.questions[questionIndex];
+    const shuffledAnswers = shuffle(question.answers.map((text, index) => ({
+        text,
+        isCorrect: index === question.correct
+    })));
+
+    question.shuffledAnswers = shuffledAnswers;
+    questionCount.textContent = `Question ${questionIndex + 1} sur ${activeQuiz.questions.length}`;
+    scoreLabel.textContent = `Score : ${score}`;
+    progressBar.style.width = `${(questionIndex / activeQuiz.questions.length) * 100}%`;
+    questionText.textContent = question.text;
+    answerFeedback.textContent = "";
+    answerFeedback.hidden = false;
+    answerFeedback.className = "answer-feedback";
+    answerList.replaceChildren();
+    nextButton.hidden = true;
+    resultPanel.hidden = true;
+    questionText.hidden = false;
+    answerList.hidden = false;
+    document.querySelector(".game-progress-label").hidden = false;
+
+    shuffledAnswers.forEach((answer, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "answer-option";
+        button.dataset.answerIndex = String(index);
+        const letter = document.createElement("span");
+        letter.className = "answer-letter";
+        letter.textContent = String.fromCharCode(65 + index);
+        button.append(letter, document.createTextNode(answer.text));
+        answerList.append(button);
+    });
+}
+
+function chooseAnswer(selectedIndex) {
+    const question = activeQuiz.questions[questionIndex];
+    const isCorrect = question.shuffledAnswers[selectedIndex].isCorrect;
+    const dailyAnsweredQuestionCount = recordAnsweredQuestion();
+    if (isCorrect) score += 1;
+
+    answerList.querySelectorAll("button").forEach((button) => {
+        button.disabled = true;
+        const answerIndex = Number(button.dataset.answerIndex);
+        if (question.shuffledAnswers[answerIndex].isCorrect) button.classList.add("correct");
+        else if (answerIndex === selectedIndex) button.classList.add("incorrect");
+    });
+    answerFeedback.textContent = `${isCorrect ? "Bien joué !" : "Pas tout à fait."} ${question.fact}`;
+    if (dailyAnsweredQuestionCount >= dailyQuestionGoal) {
+        const dailyChallengeMessage = document.createElement("span");
+        dailyChallengeMessage.className = "daily-challenge-message";
+        dailyChallengeMessage.textContent = `Défi du jour validé : tu as répondu à ${dailyQuestionGoal} questions aujourd’hui !`;
+        answerFeedback.append(
+            document.createElement("br"),
+            dailyChallengeMessage
+        );
+    }
+    answerFeedback.classList.add(isCorrect ? "is-correct" : "is-incorrect");
+    scoreLabel.textContent = `Score : ${score}`;
+    progressBar.style.width = `${((questionIndex + 1) / activeQuiz.questions.length) * 100}%`;
+    nextButton.hidden = false;
+    nextButton.querySelector("span")?.remove();
+    nextButton.replaceChildren(document.createTextNode(
+        questionIndex === activeQuiz.questions.length - 1 ? "Voir mon résultat " : "Question suivante "
+    ));
+    const arrow = document.createElement("span");
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.textContent = "→";
+    nextButton.append(arrow);
+
+    if (historyToken && historyUrl) {
+        void saveAnswerToHistory(question.id, question.shuffledAnswers[selectedIndex].text);
+    }
+}
+
+async function saveAnswerToHistory(questionId, answer) {
+    try {
+        const response = await fetch(historyUrl, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "RequestVerificationToken": historyToken
+            },
+            body: JSON.stringify({ questionId, reponseDonnee: answer })
+        });
+
+        if (!response.ok || response.redirected) {
+            throw new Error(`L’enregistrement a échoué (${response.status}).`);
+        }
+    } catch (error) {
+        console.error("Impossible d’enregistrer la réponse dans l’historique.", error);
+        if (historySaveStatus) {
+            historySaveStatus.hidden = false;
+            historySaveStatus.textContent = "Cette réponse n’a pas pu être enregistrée dans ton historique.";
+        }
+    }
+}
+
+function showResult() {
+    questionText.hidden = true;
+    answerList.hidden = true;
+    answerFeedback.hidden = true;
+    nextButton.hidden = true;
+    document.querySelector(".game-progress-label").hidden = true;
+    const message = score === activeQuiz.questions.length
+        ? "Incroyable, tu as tout bon !"
+        : score >= 3
+            ? "Bien joué, tu t’en sors super bien !"
+            : "Pas mal, tu feras encore mieux la prochaine fois !";
+
+    resultPanel.hidden = false;
+    resultPanel.replaceChildren();
+    const emoji = document.createElement("div");
+    emoji.className = "result-emoji";
+    emoji.setAttribute("aria-hidden", "true");
+    emoji.textContent = score === activeQuiz.questions.length ? "🏆" : score >= 3 ? "🎉" : "🧠";
+    const title = document.createElement("h3");
+    title.textContent = `${score} / ${activeQuiz.questions.length} bonnes réponses`;
+    const description = document.createElement("p");
+    description.textContent = message;
+    const retryButton = document.createElement("button");
+    retryButton.type = "button";
+    retryButton.className = "button button-primary";
+    retryButton.textContent = "Rejouer";
+    retryButton.addEventListener("click", () => startQuiz(activeCategory));
+    const themesLink = document.createElement("a");
+    themesLink.className = "button button-secondary";
+    themesLink.href = "#themes";
+    themesLink.textContent = "Changer de thème";
+    themesLink.addEventListener("click", () => { gameSection.hidden = true; });
+    resultPanel.append(emoji, title, description, retryButton, themesLink);
+}
+
+document.querySelectorAll("[data-category]").forEach((button) => {
+    button.addEventListener("click", () => startQuiz(button.dataset.category));
+});
+
+if (answerList) {
+    answerList.addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-answer-index]");
+        if (button && !button.disabled) chooseAnswer(Number(button.dataset.answerIndex));
+    });
+}
+
+if (nextButton) {
+    nextButton.addEventListener("click", () => {
+        if (questionIndex < activeQuiz.questions.length - 1) {
+            questionIndex += 1;
+            answerFeedback.hidden = false;
+            renderQuestion();
+        } else {
+            showResult();
+        }
+    });
+}
+
+document.querySelector("#close-quiz")?.addEventListener("click", () => { gameSection.hidden = true; });
+setupNotifications();
